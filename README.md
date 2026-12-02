@@ -91,10 +91,20 @@ Or build it: `cargo build --release`. It needs
 ## CLI
 
 ```bash
-fractal            # opens on the Mandelbrot set
-fractal lorenz     # or julia, logistic, henon
+fractal                              # opens on the Mandelbrot set
+fractal lorenz                       # or julia, logistic, henon
+fractal --find "Lorenz attractor"    # opens on the view the text names
+fractal --png lorenz.png --find lorenz --size 160x45
 fractal --help
 ```
+
+`--find TEXT` opens on the view the text names: Mandelbrot, Julia,
+logistic map, Lorenz or Hénon (with or without the accent). If nothing
+matches, fractal opens as usual.
+
+`--png FILE` writes the view as a picture and exits, with no terminal
+needed. Each cell of `--size COLSxROWS` (120x50 if not given) is 10 × 20
+pixels, so `160x45` gives 1600 × 900, a 16:9 picture.
 
 ## Part of the Rust Terminal Suite (Fe₂O₃)
 

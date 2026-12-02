@@ -142,12 +142,15 @@ struct App {
 const PROJ: [(&str, usize, usize); 3] = [("x-z", 0, 2), ("x-y", 0, 1), ("y-z", 1, 2)];
 
 fn main() {
-    for a in std::env::args().skip(1) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    for a in &args {
         match a.as_str() {
             "-h" | "--help" => {
                 println!("fractal — chaos in the terminal (Fe2O3 suite)");
                 println!();
                 println!("Usage: fractal [mandelbrot|julia|logistic|lorenz|henon]");
+                println!("       fractal --find TEXT   (open on the view it names: \"lorenz attractor\")");
+                println!("       fractal --png FILE [--find TEXT] [--size 120x50]");
                 println!();
                 println!("The Mandelbrot set, Julia sets, the logistic map's cascade into");
                 println!("chaos, and the Lorenz and Hénon attractors, in pixels or in braille.");
@@ -161,14 +164,13 @@ fn main() {
             _ => {}
         }
     }
-    let start = std::env::args().nth(1).unwrap_or_default().to_lowercase();
-    let view = match start.as_str() {
-        "julia" | "j" => View::Julia,
-        "logistic" | "bifurcation" => View::Logistic,
-        "lorenz" => View::Lorenz,
-        "henon" | "hénon" => View::Henon,
-        _ => View::Mandelbrot,
-    };
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    if args.iter().any(|a| a == "--png") {
+        std::process::exit(png(flag("--png"), flag("--find"), flag("--size")));
+    }
+    // --find names a view; so does a bare word, as it always has.
+    let asked = flag("--find").or(args.first().filter(|a| !a.starts_with('-')));
+    let view = asked.and_then(|q| find_view(q)).unwrap_or(View::Mandelbrot);
 
     Crust::init();
     Crust::set_app_identity("Fractal");
@@ -176,29 +178,10 @@ fn main() {
     let (mut cols, mut rows) = Crust::terminal_size();
     let mut footer = Pane::new(1, rows, cols, 1, 250, 236);
     footer.scroll = false;
-    let aspect = plot_aspect(cols, rows);
-
-    let mut app = App {
-        view,
-        frames: [
-            View::Mandelbrot.home(aspect),
-            View::Julia.home(aspect),
-            View::Logistic.home(aspect),
-            View::Lorenz.home(aspect),
-            View::Henon.home(aspect),
-        ],
-        // The Douady rabbit: three ears, and three again on every ear.
-        jc: (-0.123, 0.745),
-        iters: 300,
-        density: 260,
-        rho: 28.0,
-        henon_a: 1.4,
-        proj: 0,
-        aspect,
-        chat: Vec::new(),
-        status: None,
-        pixels: None,
-    };
+    let mut app = App::new(view, plot_aspect(cols, rows));
+    if let Some(q) = asked.filter(|q| find_view(q).is_none()) {
+        app.say(&format!("no view called {q}: the Mandelbrot set, Julia, logistic, Lorenz or Hénon"), ERR_RGB);
+    }
 
     (cols, rows) = draw(&mut app, &mut footer);
 
@@ -304,6 +287,24 @@ fn main() {
 }
 
 impl App {
+    fn new(view: View, aspect: f64) -> App {
+        App {
+            view,
+            frames: VIEWS.map(|v| v.home(aspect)),
+            // The Douady rabbit: three ears, and three again on every ear.
+            jc: (-0.123, 0.745),
+            iters: 300,
+            density: 260,
+            rho: 28.0,
+            henon_a: 1.4,
+            proj: 0,
+            aspect,
+            chat: Vec::new(),
+            status: None,
+            pixels: None,
+        }
+    }
+
     fn say(&mut self, msg: &str, rgb: (u8, u8, u8)) {
         self.status = Some((msg.to_string(), rgb));
     }
@@ -341,6 +342,27 @@ impl App {
         let want = self.iters as f64 * (1.0 + zoom.log2() / 4.0);
         (want as u32).clamp(30, 40000)
     }
+}
+
+/// The view a name points at: "Lorenz attractor", "the Hénon map",
+/// "julia". Case and the accent on Hénon do not matter.
+fn find_view(q: &str) -> Option<View> {
+    let q = q.to_lowercase().replace('é', "e");
+    const WORDS: [(&str, View); 9] = [
+        ("mandelbrot", View::Mandelbrot),
+        ("julia", View::Julia),
+        ("rabbit", View::Julia),
+        ("logistic", View::Logistic),
+        ("bifurcation", View::Logistic),
+        ("feigenbaum", View::Logistic),
+        ("lorenz", View::Lorenz),
+        ("butterfly", View::Lorenz),
+        ("henon", View::Henon),
+    ];
+    if q.trim() == "j" {
+        return Some(View::Julia);
+    }
+    WORDS.iter().find(|(w, _)| q.contains(w)).map(|&(_, v)| v)
 }
 
 /// The shape of the plot: sub-pixels down over sub-pixels across.
@@ -735,6 +757,42 @@ fn show_help(cols: u16, rows: u16) {
     p.view(&help);
 }
 
+/// `--png FILE`: the view in real pixels, `cols` × `rows` cells of 10 × 20
+/// pixels, so 160x45 is 1600 × 900. No terminal is needed.
+fn png(out: Option<&String>, find: Option<&String>, size: Option<&String>) -> i32 {
+    let Some(out) = out else {
+        eprintln!("--png needs a file name");
+        return 2;
+    };
+    let view = match find {
+        Some(q) => match find_view(q) {
+            Some(v) => v,
+            None => {
+                eprintln!("no view called {q}");
+                return 2;
+            }
+        },
+        None => View::Mandelbrot,
+    };
+    let (cols, rows) = size
+        .and_then(|s| {
+            let (a, b) = s.split_once('x')?;
+            Some((a.parse::<usize>().ok()?.max(1), b.parse::<usize>().ok()?.max(1)))
+        })
+        .unwrap_or((120, 50));
+    let cell = (10, 20);
+    let app = App::new(view, (rows * cell.1) as f64 / (cols * cell.0) as f64);
+    let canvas = compute_pixels(&app, cols, rows, Some((cell.0 as u16, cell.1 as u16)));
+    eprintln!("{} ({}x{} px)", app.view.name(), canvas.w, canvas.h);
+    match std::fs::write(out, canvas.png()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{out}: {e}");
+            1
+        }
+    }
+}
+
 /// The picture as it stands, in braille, without the colour.
 fn export(app: &App, cols: u16, rows: u16) -> Result<String, String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
@@ -829,4 +887,29 @@ fn ask_claude(app: &App, question: &str) -> Result<String, String> {
          question demands more.",
         &ctx,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_finds_its_view() {
+        assert!(find_view("Mandelbrot set") == Some(View::Mandelbrot));
+        assert!(find_view("a Julia set") == Some(View::Julia));
+        assert!(find_view("j") == Some(View::Julia));
+        assert!(find_view("the logistic map") == Some(View::Logistic));
+        assert!(find_view("Lorenz attractor") == Some(View::Lorenz));
+        assert!(find_view("the Hénon map") == Some(View::Henon));
+        assert!(find_view("HENON") == Some(View::Henon));
+        assert!(find_view("a sponge").is_none());
+    }
+
+    #[test]
+    fn the_png_is_ten_by_twenty_pixels_a_cell() {
+        let app = App::new(View::Lorenz, 900.0 / 1600.0);
+        let c = compute_pixels(&app, 16, 9, Some((10, 20)));
+        assert_eq!((c.w, c.h), (160, 180));
+        assert!(c.rgba.chunks(4).any(|p| p[0] > 100), "the attractor shows");
+    }
 }
